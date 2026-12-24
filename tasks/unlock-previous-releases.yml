@@ -1,0 +1,58 @@
+---
+# Unlocks the releases `deploy_helper` is about to prune, because it cannot delete files inside a read-only release.
+#
+# `deploy_helper` deletes unfinished builds, then the oldest releases, by change time, until `deploy_keep_releases` previous ones are left.
+# Unlocking a release changes it, so the ones to keep are touched afterwards to stay the most recent.
+# It also runs when the lock is off but a locked release remains, so switching off works.
+# It must run last in the `deploy_finalize_before` hook, so nothing is unlocked if Trellis's `finalize-before.yml` fails.
+- name: Find the previous releases
+  ansible.builtin.find:
+    paths: "{{ deploy_helper.releases_path }}"
+    file_type: directory
+    excludes: "{{ deploy_helper.new_release }}"
+    hidden: true
+  register: trellis_read_only_releases_previous
+
+- name: Unlock the releases about to be pruned
+  when: >-
+    trellis_read_only_releases_enabled | default(false) | bool
+    or trellis_read_only_releases_previous.files | rejectattr('wusr') | list | length > 0
+  vars:
+    # 5 is the `deploy_helper` default, used when `deploy_keep_releases` is not set.
+    trellis_read_only_releases_keep: "{{ [project.deploy_keep_releases | default(deploy_keep_releases | default(5)) | int, 1] | max }}"
+    trellis_read_only_releases_unfinished: >-
+      {{ trellis_read_only_releases_markers.results | selectattr('stat.exists') | map(attribute='item.path') | list }}
+    trellis_read_only_releases_candidates: >-
+      {{ trellis_read_only_releases_previous.files | map(attribute='path')
+      | reject('in', trellis_read_only_releases_unfinished) | sort(reverse=true) | list }}
+    trellis_read_only_releases_current_release_pattern: ".*/{{ deploy_helper.previous_release | string | regex_escape }}$"
+    # The current release comes first, so it is never unlocked, even when `current` was pointed back at an older one.
+    # The rest are newest first. Release names are timestamps, so any other directory counts as the oldest.
+    trellis_read_only_releases_finished: >-
+      {{ (trellis_read_only_releases_candidates | select('match', trellis_read_only_releases_current_release_pattern) | list)
+      + (trellis_read_only_releases_candidates | reject('match', trellis_read_only_releases_current_release_pattern) | select('match', '.*/[0-9]+$') | list)
+      + (trellis_read_only_releases_candidates | reject('match', trellis_read_only_releases_current_release_pattern) | reject('match', '.*/[0-9]+$') | list) }}
+    trellis_read_only_releases_to_prune: "{{ trellis_read_only_releases_finished[trellis_read_only_releases_keep | int :] }}"
+    trellis_read_only_releases_to_keep: "{{ trellis_read_only_releases_finished[: trellis_read_only_releases_keep | int] }}"
+  block:
+    - name: Find the unfinished builds
+      ansible.builtin.stat:
+        path: "{{ item.path }}/{{ deploy_helper.unfinished_filename }}"
+      register: trellis_read_only_releases_markers
+      loop: "{{ trellis_read_only_releases_previous.files }}"
+      loop_control:
+        label: "{{ item.path }}"
+
+    # Deleting a file needs write permission on its directory only, so only directories are changed.
+    # Changes the release directory last, so an interrupted run still finds it read-only next time.
+    - name: Make the releases about to be pruned writable
+      ansible.builtin.command: find "{{ item }}" -depth -type d ! -perm -200 -exec chmod u+w {} +
+      changed_when: true
+      loop: "{{ trellis_read_only_releases_unfinished + trellis_read_only_releases_to_prune }}"
+
+    - name: Touch the releases to keep, the current one last
+      ansible.builtin.file:  # noqa: risky-file-permissions
+        path: "{{ item }}"
+        state: touch
+      loop: "{{ trellis_read_only_releases_to_keep | reverse | list }}"
+      changed_when: false

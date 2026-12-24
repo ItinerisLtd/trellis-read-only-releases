@@ -1,0 +1,40 @@
+---
+# Checks which releases remain, which one is current, and that each is fully locked or fully writable.
+# `test_expected` maps each remaining release to whether it is locked.
+- name: List the remaining releases
+  ansible.builtin.command: ls "{{ test_project }}/releases"
+  register: test_remaining
+  changed_when: false
+
+- name: Read the current release
+  ansible.builtin.command: readlink "{{ test_project }}/current"
+  register: test_current_release_path
+  changed_when: false
+
+- name: Find writable files outside the runtime paths, or read-only ones in an unlocked release
+  ansible.builtin.command:
+    argv: >-
+      {{ [playbook_dir ~ '/scripts/find-wrong-modes.sh', test_project ~ '/releases/' ~ item.key, item.value | string | lower]
+      + (test_writable_paths | default([])) }}
+  register: test_wrong_modes
+  loop: "{{ test_expected | dict2items }}"
+  changed_when: false
+
+- name: Check the releases
+  ansible.builtin.assert:
+    that:
+      - test_remaining.stdout_lines == (test_expected.keys() | sort)
+      - test_current_release_path.stdout | basename == (test_expected.keys() | sort | last)
+      - test_wrong_modes.results | map(attribute='stdout') | join == ''
+    quiet: true
+
+- name: Stat the runtime paths in the current release
+  ansible.builtin.stat:
+    path: "{{ test_project }}/current/{{ item }}"
+  register: test_path_stats
+  loop: "{{ test_writable_paths | default([]) }}"
+
+- name: Check the runtime paths exist and are writable
+  ansible.builtin.assert:
+    that: test_path_stats.results | selectattr('stat.exists') | selectattr('stat.writeable') | list | length == test_path_stats.results | length
+    quiet: true

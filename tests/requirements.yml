@@ -1,0 +1,4 @@
+---
+# The ansible-lint action installs only ansible-core, and the tests use deploy_helper from this collection.
+collections:
+  - name: community.general

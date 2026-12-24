@@ -1,0 +1,4 @@
+---
+- name: Fail after switching to the new release
+  ansible.builtin.fail:
+    msg: This hook always fails.

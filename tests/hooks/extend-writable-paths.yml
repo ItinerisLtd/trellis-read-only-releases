@@ -1,0 +1,6 @@
+---
+# Adds a runtime path the way another role does.
+- name: Add a writable path
+  ansible.builtin.set_fact:
+    trellis_read_only_releases_writable_paths: >-
+      {{ trellis_read_only_releases_writable_paths | default([]) | union(['storage/extended']) }}
