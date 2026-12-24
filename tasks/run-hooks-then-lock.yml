@@ -1,0 +1,27 @@
+---
+# Runs the hooks that need the new release to be writable, then locks it, even if one of them fails.
+#
+# It must be the first entry in the `deploy_finalize_after` hook.
+# Hooks after it can only write to the writable paths.
+# Everything else goes in `trellis_read_only_releases_lock_before`.
+# When that is not set, it runs Trellis's own `finalize-after.yml`, the same default as `deploy_finalize_after`.
+# The hooks run whether or not the lock is on.
+- name: Run the hooks, then lock the release
+  block:
+    # Trellis skips hooks that do not exist, so this does too.
+    - name: Check which hooks exist
+      ansible.builtin.stat:
+        path: "{{ item }}"
+      delegate_to: localhost
+      register: trellis_read_only_releases_hooks
+      loop: "{{ trellis_read_only_releases_lock_before | default([playbook_dir ~ '/roles/deploy/hooks/finalize-after.yml']) or [] }}"
+
+    # Trellis's own hook loops over `item`, so this loop needs another name.
+    - name: Run the hooks that need a writable release
+      ansible.builtin.include_tasks: "{{ hook_path }}"
+      loop: "{{ trellis_read_only_releases_hooks.results | selectattr('stat.exists') | map(attribute='item') | list }}"
+      loop_control:
+        loop_var: hook_path
+  always:
+    - name: Lock the release
+      ansible.builtin.include_tasks: lock-release.yml

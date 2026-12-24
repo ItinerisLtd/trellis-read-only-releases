@@ -1,0 +1,69 @@
+---
+# Makes the new release read-only, except for the paths PHP writes to at runtime.
+#
+# PHP owns the files on Kinsta, so this stops ordinary writes, not code that changes the permissions back.
+# `trellis rollback` cannot delete or mark a locked release, so the README gives other ways to roll back.
+# `run-hooks-then-lock.yml` includes this file, so do not add it to a Trellis hook.
+- name: Make the release read-only
+  when: trellis_read_only_releases_enabled | default(false) | bool
+  block:
+    - name: Check which writable paths exist
+      ansible.builtin.stat:
+        path: "{{ deploy_helper.new_release_path }}/{{ item }}"
+      register: trellis_read_only_releases_existing_paths
+      loop: "{{ trellis_read_only_releases_writable_paths | default([], true) }}"
+
+    - name: Create the missing writable paths
+      ansible.builtin.file:
+        path: "{{ deploy_helper.new_release_path }}/{{ item.item }}"
+        state: directory
+        mode: '0755'
+      loop: "{{ trellis_read_only_releases_existing_paths.results }}"
+      loop_control:
+        label: "{{ item.item }}"
+      when: not item.stat.exists
+
+    # Skips the writable paths rather than restoring them afterwards, so the site can always write to them.
+    # The replacements stop `find` treating characters in a path as wildcards.
+    - name: Remove write permission from the release
+      ansible.builtin.command: >-
+        find {{ deploy_helper.new_release_path | quote }}
+        {% for path in trellis_read_only_releases_writable_paths | default([], true) %}
+        -path {{ (deploy_helper.new_release_path ~ ('/' ~ path) | regex_replace('/[.]?(?=/|$)', ''))
+        | replace('[', '[[]') | replace('*', '[*]') | replace('?', '[?]') | quote }} -prune -o
+        {% endfor %}
+        ! -type l -exec chmod a-w {} +
+      changed_when: true
+      # The site is already using this release, so a file can disappear between being listed and being changed.
+      register: trellis_read_only_releases_lock
+      until: trellis_read_only_releases_lock is success
+      retries: 3
+      delay: 1
+
+    - name: Check the entry point
+      ansible.builtin.stat:
+        path: "{{ deploy_helper.new_release_path }}/{{ project_public_path }}/index.php"
+      register: trellis_read_only_releases_entry_point
+
+    - name: Confirm the entry point is read-only
+      ansible.builtin.assert:
+        that:
+          - trellis_read_only_releases_entry_point.stat.exists
+          - not trellis_read_only_releases_entry_point.stat.writeable
+        fail_msg: "{{ project_public_path }}/index.php is missing or still writable, so the release may not be locked."
+        quiet: true
+
+    - name: Check the writable paths
+      ansible.builtin.stat:
+        path: "{{ deploy_helper.new_release_path }}/{{ item }}"
+      register: trellis_read_only_releases_path_stats
+      loop: "{{ trellis_read_only_releases_writable_paths | default([], true) }}"
+
+    - name: Confirm the writable paths are writable
+      ansible.builtin.assert:
+        that: item.stat.writeable
+        fail_msg: "{{ item.item }} is not writable."
+        quiet: true
+      loop: "{{ trellis_read_only_releases_path_stats.results }}"
+      loop_control:
+        label: "{{ item.item }}"
