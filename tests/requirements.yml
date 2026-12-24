@@ -1,0 +1,12 @@
+---
+# The ansible-lint action installs only ansible-core, and the tests use deploy_helper from community.general.
+# Both come from GitHub by commit hash, because a tag can be moved.
+collections:
+  - name: https://github.com/ansible-collections/community.general.git
+    type: git
+    version: cc761228a823927e5e9e85a6d8b0683aa0269ddd  # 14.1.0
+
+  # A dependency of community.general, listed so that it is not downloaded from Ansible Galaxy.
+  - name: https://github.com/ansible-collections/community.library_inventory_filtering.git
+    type: git
+    version: 5f70dd8678885157cb186e8b64382a30cab3e12f  # 1.1.5

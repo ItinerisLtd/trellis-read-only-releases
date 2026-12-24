@@ -1,0 +1,21 @@
+---
+galaxy_info:
+  namespace: itinerisltd
+  role_name: trellis_read_only_releases
+  author: Lee Hanbury-Pickett
+  description: Make each Trellis release read-only once it is deployed
+  company: ItinerisLtd
+  license: MIT
+  min_ansible_version: '2.10'
+  platforms:
+    - name: Ubuntu
+      versions:
+        - all
+  galaxy_tags:
+    - bedrock
+    - kinsta
+    - roots
+    - security
+    - trellis
+    - wordpress
+dependencies: []

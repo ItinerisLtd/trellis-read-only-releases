@@ -1,0 +1,15 @@
+---
+# Includes a list of hooks the way Trellis does, skipping paths that do not exist.
+- name: Check which hooks exist
+  ansible.builtin.stat:
+    path: "{{ item }}"
+  register: deploy_hook_stats
+  loop: "{{ deploy_hooks }}"
+
+- name: Include the hooks
+  ansible.builtin.include_tasks: "{{ include_path.item }}"
+  loop: "{{ deploy_hook_stats.results }}"
+  loop_control:
+    loop_var: include_path
+    label: "{{ include_path.item }}"
+  when: include_path.stat.exists

@@ -1,0 +1,8 @@
+---
+# Stands in for the Trellis hook of the same name, which also loops over `item` and needs a writable release.
+- name: Write to the new release
+  ansible.builtin.copy:
+    content: ''
+    dest: "{{ deploy_helper.current_path }}/{{ item }}"
+    mode: '0644'
+  loop: [finalize-after-1, finalize-after-2]

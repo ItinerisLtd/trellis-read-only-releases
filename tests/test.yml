@@ -1,0 +1,323 @@
+---
+- name: Lock and unlock Trellis releases
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  vars:
+    test_tasks: "{{ (playbook_dir ~ '/../tasks') | realpath }}"
+    project: {}
+    project_public_path: web
+    project_copy_folders: [vendor, node_modules]
+    deploy_build_after:
+      - "{{ test_tasks }}/unlock-copied-directories.yml"
+    deploy_finalize_before:
+      - "{{ test_tasks }}/unlock-previous-releases.yml"
+    deploy_finalize_after:
+      - "{{ test_tasks }}/run-hooks-then-lock.yml"
+  tasks:
+    - name: Read the current user
+      ansible.builtin.command: id -u
+      register: test_user
+      changed_when: false
+
+    - name: Stop when run as root, which ignores write permission
+      ansible.builtin.assert:
+        that: test_user.stdout != '0'
+        fail_msg: Run the tests as a normal user.
+        quiet: true
+
+    - name: Create a temporary directory
+      ansible.builtin.tempfile:
+        state: directory
+        suffix: trellis-read-only-releases
+      register: test_root
+
+    - name: Releases are locked, and old ones are pruned
+      vars:
+        test_project: "{{ test_root.path }}/enabled"
+        test_writable_paths: [storage/cache, storage/cache/views, private, web/app/example.log, 'web/app/cache[1]*?']
+        trellis_read_only_releases_enabled: true
+        trellis_read_only_releases_writable_paths: "{{ ['./storage//cache/'] + test_writable_paths[1:] }}"
+        trellis_read_only_releases_lock_before:
+          - "{{ playbook_dir }}/hooks/does-not-exist.yml"
+          - "{{ playbook_dir }}/roles/deploy/hooks/finalize-after.yml"
+        deploy_keep_releases: 2
+      block:
+        - name: Create an unfinished build and shared uploads
+          ansible.builtin.command:
+            argv:
+              - "{{ playbook_dir }}/scripts/create-unfinished-build.sh"
+              - "{{ test_project }}"
+          changed_when: true
+
+        - name: Read the modes of the shared uploads
+          ansible.builtin.command: find "{{ test_project }}/shared/uploads" -printf "%p %m\n"
+          register: test_uploads_before
+          changed_when: false
+
+        - name: Deploy for the first time
+          ansible.builtin.include_role:
+            name: deploy
+          vars:
+            deploy_release: '1'
+
+        - name: Check the release is locked and the unfinished build is gone
+          ansible.builtin.include_tasks: check-releases.yml
+          vars:
+            test_expected: {'1': true}
+
+        - name: Deploy until a locked release is pruned
+          ansible.builtin.include_role:
+            name: deploy
+          loop: ['2', '3', '4', '5']
+          loop_control:
+            loop_var: deploy_release
+
+        - name: Check the kept releases are still locked
+          ansible.builtin.include_tasks: check-releases.yml
+          vars:
+            test_expected: {'3': true, '4': true, '5': true}
+
+        - name: List the releases by change time, oldest first
+          ansible.builtin.command: ls -tcr "{{ test_project }}/releases"
+          register: test_by_change_time
+          changed_when: false
+
+        - name: Read the modes of the shared uploads again
+          ansible.builtin.command: find "{{ test_project }}/shared/uploads" -printf "%p %m\n"
+          register: test_uploads_after
+          changed_when: false
+
+        - name: Read the modes of a writable path that was in the release
+          ansible.builtin.command: stat -c %a "{{ test_project }}/current/private" "{{ test_project }}/current/private/key"
+          register: test_private
+          changed_when: false
+
+        - name: Check the hooks ran before the lock, and the uploads and writable paths kept their modes
+          ansible.builtin.assert:
+            that:
+              - (test_project ~ '/current/finalize-after-2') is file
+              - test_uploads_after.stdout_lines | sort == test_uploads_before.stdout_lines | sort
+              - test_by_change_time.stdout_lines == ['3', '4', '5']
+              - test_private.stdout_lines == ['700', '664']
+            quiet: true
+
+    - name: Pointing `current` back at an older release keeps that release
+      vars:
+        test_project: "{{ test_root.path }}//pointed-back"
+        trellis_read_only_releases_enabled: true
+        trellis_read_only_releases_writable_paths:
+        trellis_read_only_releases_lock_before:
+        project:
+          deploy_keep_releases: 1
+      block:
+        - name: Deploy twice
+          ansible.builtin.include_role:
+            name: deploy
+          loop: ['1', '2']
+          loop_control:
+            loop_var: deploy_release
+
+        - name: Point current at the previous release, with a copied release beside it
+          ansible.builtin.command:
+            argv:
+              - "{{ playbook_dir }}/scripts/point-current-back.sh"
+              - "{{ test_project }}"
+              - '1'
+          changed_when: true
+
+        - name: Deploy again
+          ansible.builtin.include_role:
+            name: deploy
+          vars:
+            deploy_release: '3'
+
+        - name: Check the releases
+          ansible.builtin.include_tasks: check-releases.yml
+          vars:
+            test_expected: {'1': true, '3': true}
+
+    - name: Five previous releases are kept when `deploy_keep_releases` is not set
+      vars:
+        test_project: "{{ test_root.path }}/default-keep"
+        trellis_read_only_releases_enabled: true
+      block:
+        - name: Create six locked releases
+          ansible.builtin.command:
+            argv:
+              - "{{ playbook_dir }}/scripts/create-locked-releases.sh"
+              - "{{ test_project }}"
+              - '6'
+          changed_when: true
+
+        - name: Deploy
+          ansible.builtin.include_role:
+            name: deploy
+          vars:
+            deploy_release: '7'
+
+        - name: Check the releases
+          ansible.builtin.include_tasks: check-releases.yml
+          vars:
+            test_expected: {'2': true, '3': true, '4': true, '5': true, '6': true, '7': true}
+
+        - name: List the releases by change time, oldest first
+          ansible.builtin.command: ls -tcr "{{ test_project }}/releases"
+          register: test_kept_order
+          changed_when: false
+
+        - name: Check the kept releases were touched oldest first
+          ansible.builtin.assert:
+            that: test_kept_order.stdout_lines == ['2', '3', '4', '5', '6', '7']
+            quiet: true
+
+    - name: A site that never used the lock is not changed
+      vars:
+        test_project: "{{ test_root.path }}/disabled"
+      block:
+        - name: Deploy for the first time
+          ansible.builtin.include_role:
+            name: deploy
+          vars:
+            deploy_release: '1'
+
+        - name: Record the change times
+          ansible.builtin.command: find "{{ test_project }}/releases/1" -printf '%p %C@ %m\n'
+          register: test_before
+          changed_when: false
+
+        - name: Deploy again
+          ansible.builtin.include_role:
+            name: deploy
+          vars:
+            deploy_release: '2'
+
+        - name: Read the change times
+          ansible.builtin.command: find "{{ test_project }}/releases/1" -printf '%p %C@ %m\n'
+          register: test_after
+          changed_when: false
+
+        - name: Check the previous release was not touched and the hooks still ran
+          ansible.builtin.assert:
+            that:
+              - test_after.stdout == test_before.stdout
+              - (test_project ~ '/current/finalize-after-2') is file
+            quiet: true
+
+        - name: Check nothing is locked
+          ansible.builtin.include_tasks: check-releases.yml
+          vars:
+            test_expected: {'1': false, '2': false}
+
+    - name: Switching the lock off
+      vars:
+        test_project: "{{ test_root.path }}/switched-off"
+        deploy_keep_releases: 1
+      block:
+        - name: Deploy twice with the lock on
+          vars:
+            trellis_read_only_releases_enabled: true
+          block:
+            - name: Deploy
+              ansible.builtin.include_role:
+                name: deploy
+              loop: ['1', '2']
+              loop_control:
+                loop_var: deploy_release
+
+        - name: Deploy twice with the lock off
+          ansible.builtin.include_role:
+            name: deploy
+          loop: ['3', '4']
+          loop_control:
+            loop_var: deploy_release
+
+        - name: Check the locked releases were pruned
+          ansible.builtin.include_tasks: check-releases.yml
+          vars:
+            test_expected: {'3': false, '4': false}
+
+    - name: A failing hook still leaves the new release locked
+      vars:
+        test_project: "{{ test_root.path }}/failing-hook"
+        trellis_read_only_releases_enabled: true
+        trellis_read_only_releases_lock_before:
+          - "{{ playbook_dir }}/hooks/fail.yml"
+      block:
+        - name: Deploy
+          ansible.builtin.include_role:
+            name: deploy
+          vars:
+            deploy_release: '1'
+
+        - name: Record that the deploy did not fail
+          ansible.builtin.set_fact:
+            test_has_missed_failure: true
+      rescue:
+        - name: Check the release is locked
+          ansible.builtin.include_tasks: check-releases.yml
+          vars:
+            test_expected: {'1': true}
+      always:
+        - name: Check the deploy failed
+          ansible.builtin.assert:
+            that: not test_has_missed_failure | default(false)
+            quiet: true
+
+    - name: A missing index.php fails the lock
+      vars:
+        test_project: "{{ test_root.path }}/no-index"
+        test_has_index: false
+        trellis_read_only_releases_enabled: true
+      block:
+        - name: Deploy
+          ansible.builtin.include_role:
+            name: deploy
+          vars:
+            deploy_release: '1'
+
+        - name: Record that the deploy did not fail
+          ansible.builtin.set_fact:
+            test_has_missed_missing_index: true
+      rescue:
+        - name: Check the lock failed for the right reason
+          ansible.builtin.assert:
+            that: "'web/index.php' in ansible_failed_result.msg"
+            quiet: true
+      always:
+        - name: Check the deploy failed
+          ansible.builtin.assert:
+            that: not test_has_missed_missing_index | default(false)
+            quiet: true
+
+    # Last, because the set_fact in the hook outlives this block.
+    - name: Another role can extend the writable paths, and the public path can differ
+      vars:
+        test_project: "{{ test_root.path }}/extended"
+        project_public_path: public
+        trellis_read_only_releases_enabled: true
+        deploy_build_after:
+          - "{{ test_tasks }}/unlock-copied-directories.yml"
+          - "{{ playbook_dir }}/hooks/extend-writable-paths.yml"
+          - "{{ playbook_dir }}/hooks/extend-writable-paths.yml"
+      block:
+        - name: Deploy
+          ansible.builtin.include_role:
+            name: deploy
+          vars:
+            deploy_release: '1'
+
+        - name: Check the added path is writable
+          ansible.builtin.include_tasks: check-releases.yml
+          vars:
+            test_expected: {'1': true}
+            test_writable_paths: [storage/extended]
+
+    - name: Make the temporary directory writable
+      ansible.builtin.command: chmod -R u+w "{{ test_root.path }}"
+      changed_when: true
+
+    - name: Remove the temporary directory
+      ansible.builtin.file:
+        path: "{{ test_root.path }}"
+        state: absent

@@ -1,0 +1,21 @@
+---
+# Makes the directories Trellis copies from the current release, such as `vendor`, writable again.
+#
+# Trellis copies them with their permissions, so a copy from a locked release is read-only and Composer cannot update it.
+# It also runs when the lock is off but a copy is read-only, so the first deploy after switching off works.
+# It must run in the `deploy_build_after` hook, before `roles/deploy/hooks/build-after.yml`.
+- name: Check the copied directories
+  ansible.builtin.stat:
+    path: "{{ deploy_helper.new_release_path }}/{{ item }}"
+  register: trellis_read_only_releases_copied_directories
+  loop: "{{ project.project_copy_folders | default(project_copy_folders) }}"
+
+- name: Make the copied directories writable
+  ansible.builtin.command: chmod -R u+w -- "{{ item.stat.path }}"
+  loop: "{{ trellis_read_only_releases_copied_directories.results }}"
+  loop_control:
+    label: "{{ item.item }}"
+  when:
+    - item.stat.exists
+    - trellis_read_only_releases_enabled | default(false) | bool or not item.stat.writeable
+  changed_when: true
