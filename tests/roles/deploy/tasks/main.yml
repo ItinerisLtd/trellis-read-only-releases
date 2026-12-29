@@ -1,0 +1,68 @@
+---
+# A small copy of the Trellis deploy role: the same steps, in the same order, with the real deploy_helper.
+- name: Initialise
+  community.general.deploy_helper:
+    path: "{{ test_project }}"
+    release: "{{ deploy_release }}"
+    state: present
+
+- name: Create the release directory
+  ansible.builtin.file:
+    path: "{{ deploy_helper.new_release_path }}"
+    state: directory
+    mode: '0755'
+
+- name: Fill the release
+  ansible.builtin.command:
+    argv:
+      - "{{ playbook_dir }}/scripts/create-release.sh"
+      - "{{ deploy_helper.new_release_path }}"
+      - "{{ deploy_helper.shared_path }}"
+      - "{{ project_public_path }}"
+      - "{{ test_has_index | default(true) | bool | lower }}"
+  changed_when: true
+
+- name: Check which directories to copy
+  ansible.builtin.stat:
+    path: "{{ deploy_helper.current_path }}/{{ item }}"
+  register: deploy_copy_folders
+  loop: "{{ project_copy_folders }}"
+
+- name: Copy the project directories
+  ansible.builtin.copy:
+    src: "{{ deploy_helper.current_path }}/{{ item.item }}/"
+    dest: "{{ deploy_helper.new_release_path }}/{{ item.item }}"
+    remote_src: true
+    mode: preserve
+  loop: "{{ deploy_copy_folders.results }}"
+  when: item.stat.exists
+
+- name: Run the build-after hooks
+  ansible.builtin.include_tasks: hooks.yml
+  vars:
+    deploy_hooks: "{{ deploy_build_after }}"
+
+- name: Write to the copied directories, as Composer does
+  ansible.builtin.command:
+    argv:
+      - "{{ playbook_dir }}/scripts/write-dependencies.sh"
+      - "{{ deploy_helper.new_release_path }}/{{ item }}"
+  loop: "{{ project_copy_folders }}"
+  changed_when: true
+
+- name: Run the finalise-before hooks
+  ansible.builtin.include_tasks: hooks.yml
+  vars:
+    deploy_hooks: "{{ deploy_finalize_before }}"
+
+- name: Finalise
+  community.general.deploy_helper:
+    path: "{{ test_project }}"
+    release: "{{ deploy_helper.new_release }}"
+    state: finalize
+    keep_releases: "{{ project.deploy_keep_releases | default(deploy_keep_releases | default(omit)) }}"
+
+- name: Run the finalise-after hooks
+  ansible.builtin.include_tasks: hooks.yml
+  vars:
+    deploy_hooks: "{{ deploy_finalize_after }}"
